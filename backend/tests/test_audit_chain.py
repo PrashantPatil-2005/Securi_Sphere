@@ -188,8 +188,59 @@ def test_verify_partial_window():
     """Test that window_complete is False when chain doesn't extend to max_seq."""
     first = _entry(1)
     second = _entry(2, prev_hash=first.entry_hash, action="logout")
-    
+
     result = verify_audit_entries([first, second])
     assert result.valid is True
     assert result.entries_checked == 2
     assert result.window_complete is True
+
+
+def _legacy_entry(chain_seq: int, *, prev_hash: str, action: str = "login") -> AuditLog:
+    """Entry hashed with the pre-2026-10-13 format (id was "None" at hash time)."""
+    entry_id = uuid4()
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    digest = compute_entry_hash(
+        chain_seq=chain_seq,
+        entry_id="None",  # type: ignore[arg-type]
+        user_id=None,
+        action=action,
+        resource_type=None,
+        resource_id=None,
+        ip_address="127.0.0.1",
+        details=None,
+        timestamp_iso=timestamp.isoformat(),
+        prev_hash=prev_hash,
+    )
+    return AuditLog(
+        id=entry_id,
+        chain_seq=chain_seq,
+        prev_hash=prev_hash,
+        entry_hash=digest,
+        action=action,
+        ip_address="127.0.0.1",
+        details=None,
+        timestamp=timestamp,
+    )
+
+
+def test_verify_accepts_legacy_id_none_format():
+    """Legacy (id="None") entries verify, including in a mixed-format chain."""
+    legacy = _legacy_entry(1, prev_hash=GENESIS_HASH)
+    current = _entry(2, prev_hash=legacy.entry_hash, action="logout")
+    result = verify_audit_entries([legacy, current])
+    assert result.valid is True
+    assert result.entries_checked == 2
+    assert result.chain_head_hash == current.entry_hash
+
+
+def test_verify_legacy_entry_tamper_still_detected():
+    """Tampering with a legacy-format entry still fails verification."""
+    legacy = _legacy_entry(1, prev_hash=GENESIS_HASH)
+    legacy.action = "tampered"
+    second = _entry(2, prev_hash=legacy.entry_hash, action="logout")
+    result = verify_audit_entries([legacy, second])
+    assert result.valid is False
+    assert result.failure is not None
+    assert result.failure.reason == "entry_hash_mismatch"
+    assert result.failure.chain_seq == 1
+    assert result.entries_checked == 0

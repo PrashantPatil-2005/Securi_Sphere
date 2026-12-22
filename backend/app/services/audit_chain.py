@@ -96,6 +96,31 @@ def hash_audit_log(entry: AuditLog, prev_hash: str) -> str:
     )
 
 
+def _legacy_hash_audit_log(entry: AuditLog, prev_hash: str) -> str:
+    """Hash with the pre-2026-10-13 payload format.
+
+    Before that change ``log_audit`` did not assign the entry UUID up front;
+    SQLAlchemy applied the column default at INSERT time, *after* the entry
+    hash was computed. Those entries were therefore hashed with
+    ``id=str(None) == "None"`` and can never validate under the current
+    format (which includes the real id). Verification accepts this legacy
+    format so historical entries remain verifiable; any other field tamper
+    still breaks both formats.
+    """
+    return compute_entry_hash(
+        chain_seq=entry.chain_seq,
+        entry_id="None",  # type: ignore[arg-type]
+        user_id=entry.user_id,
+        action=entry.action,
+        resource_type=entry.resource_type,
+        resource_id=entry.resource_id,
+        ip_address=str(entry.ip_address) if entry.ip_address else None,
+        details=entry.details,
+        timestamp_iso=entry.timestamp.isoformat(),
+        prev_hash=prev_hash,
+    )
+
+
 @dataclass
 class AuditChainFailure:
     chain_seq: int
@@ -145,7 +170,7 @@ def verify_audit_entries(entries: list[AuditLog]) -> AuditChainVerification:
                 window_complete=False,
             )
         expected = hash_audit_log(entry, prev_hash)
-        if entry.entry_hash != expected:
+        if entry.entry_hash != expected and entry.entry_hash != _legacy_hash_audit_log(entry, prev_hash):
             return AuditChainVerification(
                 valid=False,
                 entries_checked=checked,

@@ -88,9 +88,15 @@ export function NetworkForceGraph({ nodes, edges }: { nodes: Node[]; edges: Edge
         ctx.strokeStyle = color;
         ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.fillStyle = "#e5e7eb";
-        ctx.font = "11px system-ui";
+        ctx.fillStyle = "#111827";
+        ctx.font = "bold 11px system-ui";
         ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        // white outline keeps labels legible on any node color
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 4;
+        ctx.lineJoin = "round";
+        ctx.strokeText(n.label, p.x, p.y + 36);
         ctx.fillText(n.label, p.x, p.y + 36);
       }
       raf = requestAnimationFrame(tick);
