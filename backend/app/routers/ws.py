@@ -3,10 +3,11 @@
 import asyncio
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from jose import JWTError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.database import read_session_factory
 from app.dependencies import get_current_user
@@ -70,13 +71,26 @@ async def overview(
             alert_filters.append(real_alerts_only())
             critical_filters.append(real_alerts_only())
 
-        total_q, online_q, offline_q, active_q, critical_q = await asyncio.gather(
-            db.execute(select(func.count()).select_from(Host)),
-            db.execute(select(func.count()).select_from(Host).where(Host.status == "online")),
-            db.execute(select(func.count()).select_from(Host).where(Host.status.in_(["offline", "critical"]))),
-            db.execute(select(func.count()).select_from(Alert).where(*alert_filters)),
-            db.execute(select(func.count()).select_from(Alert).where(*critical_filters)),
+        # "Online" = enrolled host with a fresh agent heartbeat (agents beat
+        # every 30s; 90s = 3 intervals, same threshold as routers/hosts.py).
+        # Not Host.status: open critical/high alerts set that to
+        # "critical"/"warning" on hosts that are perfectly reachable.
+        heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(seconds=90)
+        enrolled = Host.api_key_hash.is_not(None)
+        # NOTE: sequential awaits — one AsyncSession cannot run concurrent
+        # operations (asyncio.gather here raised InvalidRequestError and the
+        # endpoint always 500'd).
+        total_q = await db.execute(select(func.count()).select_from(Host))
+        online_q = await db.execute(
+            select(func.count()).select_from(Host).where(enrolled & (Host.last_seen >= heartbeat_cutoff))
         )
+        offline_q = await db.execute(
+            select(func.count())
+            .select_from(Host)
+            .where(enrolled & or_(Host.last_seen.is_(None), Host.last_seen < heartbeat_cutoff))
+        )
+        active_q = await db.execute(select(func.count()).select_from(Alert).where(*alert_filters))
+        critical_q = await db.execute(select(func.count()).select_from(Alert).where(*critical_filters))
     return {
         "total_hosts": total_q.scalar_one(),
         "online_hosts": online_q.scalar_one(),

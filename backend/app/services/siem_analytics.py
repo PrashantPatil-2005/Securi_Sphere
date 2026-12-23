@@ -19,6 +19,13 @@ from app.utils.simulation_filter import real_alerts_only, real_events_only, shou
 
 logger = logging.getLogger(__name__)
 
+#: A host counts as "online" when its agent heartbeat is fresh. Agents beat
+#: every 30s, so 90s (3 intervals) is the staleness threshold — same rule as
+#: routers/hosts.py HEARTBEAT_RECENT_SECONDS. Reachability is deliberately
+#: independent of Host.status, which alert severity can drive to
+#: "warning"/"critical" for hosts that are perfectly online.
+ONLINE_HEARTBEAT_WINDOW_SECONDS = 90
+
 AUTH_TYPES = {"ssh_login_failure", "ssh_login_success", "root_login"}
 SERVICE_TYPES = {"service_failure", "service_start", "service_stop"}
 SSH_TYPES = {"ssh_login_failure", "ssh_login_success", "root_login"}
@@ -414,12 +421,25 @@ async def executive_summary(
     event_clauses = _event_clauses(tr, include_simulated=include_simulated)
     alert_clauses = _alert_clauses(tr, include_simulated=include_simulated)
 
-    # Combined host counts: total + online in one query
+    # Combined host counts: total + online in one query. "Online" means an
+    # enrolled host (has an agent API key) with a fresh heartbeat — NOT
+    # Host.status == "online", since open critical/high alerts legitimately
+    # set status to "critical"/"warning" on reachable hosts.
+    heartbeat_cutoff = datetime.now(timezone.utc) - timedelta(seconds=ONLINE_HEARTBEAT_WINDOW_SECONDS)
     host_counts = await db.execute(
         select(
             func.count().label("total"),
             func.coalesce(
-                func.sum(case((Host.status == "online", 1), else_=0)), 0
+                func.sum(
+                    case(
+                        (
+                            (Host.api_key_hash.is_not(None)) & (Host.last_seen >= heartbeat_cutoff),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
             ).label("online"),
         )
     )
